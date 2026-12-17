@@ -7,7 +7,7 @@
 window.LM_CONFIG = {
   appName: 'Lupil mind',
   brandName: 'Sen Jurek',
-  version: '1.0.0',
+  version: '1.0.1',
   /* общий сервер бренда: /api/auth и /api/chat */
   api: 'https://sen-by-senjurek.vercel.app',
   /* клиент Google бренда Sen Jurek (публичный идентификатор, не секрет) */

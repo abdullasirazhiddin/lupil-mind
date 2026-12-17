@@ -169,9 +169,10 @@
   }
 
   /* ---------- синхронизация разговоров ---------- */
-  let syncP = null, again = false, lastSync = 0;
+  let syncP = null, again = false, lastSync = 0, syncWaiting = false;
   function sync() {
     if (!driveOn() || !httpOk) return Promise.resolve(false);
+    if (busy) { syncWaiting = true; return Promise.resolve(false); } // идёт ответ ИИ — синхронизируем сразу после него
     if (syncP) { again = true; return syncP; }
     syncP = (async () => {
       const before = JSON.stringify([S.current, S.chats.map((c) => [c.id, c.msgs.length, c.deleted || 0])]);
@@ -213,10 +214,11 @@
     while (history.length && history[0].role !== 'user') history.shift();
     const context = { app: 'lupil-mind', name: firstName(), lang: L(), helplines: lines().map((x) => `${x.title}: ${x.phone}`) };
     const ctl = new AbortController();
-    let timer = setTimeout(() => ctl.abort(), 40000), full = '';
+    // сервер сам перебирает модели, если одна перегружена (до ~50 с), — ждём первые слова чуть дольше
+    let timer = setTimeout(() => ctl.abort(), 58000), full = '';
     try {
       const r = await fetch(C.api + '/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messages: history, context }), signal: ctl.signal });
-      if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || 'HTTP ' + r.status); }
+      if (!r.ok) { const d = await r.json().catch(() => ({})); throw Object.assign(new Error(d.error || 'HTTP ' + r.status), { kind: 'busy' }); }
       const reader = r.body.getReader(), dec = new TextDecoder();
       for (;;) {
         const { done, value } = await reader.read();
@@ -224,8 +226,13 @@
         const s = dec.decode(value, { stream: true });
         if (s) { full += s; onChunk(full); clearTimeout(timer); timer = setTimeout(() => ctl.abort(), 30000); }
       }
-    } catch (e) { if (!full) throw e; } finally { clearTimeout(timer); }
-    if (!full.trim()) throw new Error('empty');
+    } catch (e) {
+      if (!full) { // оборвалось на середине — оставляем то, что успело прийти
+        if (!e.kind) e.kind = ctl.signal.aborted ? 'slow' : navigator.onLine === false ? 'net' : 'busy';
+        throw e;
+      }
+    } finally { clearTimeout(timer); }
+    if (!full.trim()) throw Object.assign(new Error('empty'), { kind: 'busy' });
     return full;
   }
 
@@ -362,27 +369,38 @@
       paintLog(); paintList();
     }
     busy = true;
+    const chatId = c.id;
     log.insertAdjacentHTML('beforeend', `<div class="typing" id="typing" role="status">${ART.mark(28, { live: true })}<span class="xs muted">${E(t('typing'))}</span></div>`);
     log.scrollTop = log.scrollHeight;
-    let node = null, answer = '';
+    // ответа долго нет (ИИ перегружен и сервер пробует другую модель) — честно говорим, что ждём
+    const slowT = setTimeout(() => { const w = $('#typing span'); if (w) w.textContent = t('typing.slow'); }, 9000);
+    let node = null, answer = '', err = null;
     try {
       answer = await askAI(c.msgs, (full) => {
+        clearTimeout(slowT);
         if (!node) { const w = $('#typing'); if (w) w.remove(); log.insertAdjacentHTML('beforeend', '<div class="msg bot streaming"><div class="tx"></div></div>'); node = log.lastElementChild; }
         node.firstChild.textContent = plain(full); log.scrollTop = log.scrollHeight;
       });
-    } catch (e) { console.warn('[Lupil mind]', e.message); }
+    } catch (e) { err = e; console.warn('[Lupil mind]', e.message); }
+    clearTimeout(slowT);
     const w = $('#typing'); if (w) w.remove();
     if (!answer) {
       if (node) node.remove();
-      log.insertAdjacentHTML('beforeend', `<div class="chat-err" role="alert">${I('cloud-off', 'sm')}<span class="small">${E(t('chat.err'))}</span><button class="link" data-act="retry">${E(t('retry'))}</button></div>`);
+      const why = err && err.kind === 'net' ? 'chat.errNet' : err && err.kind === 'slow' ? 'chat.errSlow' : 'chat.err';
+      log.insertAdjacentHTML('beforeend', `<div class="chat-err" role="alert">${I('cloud-off', 'sm')}<span class="small">${E(t(why))}</span><button class="link" data-act="retry">${E(t('retry'))}</button></div>`);
       log.scrollTop = log.scrollHeight; busy = false;
+      if (syncWaiting) syncAndPaint();
       return;
     }
     const m = { id: uid(), role: 'bot', text: plain(answer), ts: Date.now(), ai: true };
-    c.msgs.push(m); c.updated = m.ts; if (c.msgs.length > 300) c.msgs = c.msgs.slice(-300); save();
+    // пока ждали ответ, разговоры могли обновиться из Диска — кладём ответ в актуальную копию разговора
+    let cc = S.chats.find((x) => x.id === chatId && !x.deleted);
+    if (!cc) { cc = c; if (!S.chats.includes(c)) S.chats.unshift(c); }
+    if (cc !== c) { for (const x of c.msgs) if (!cc.msgs.some((y) => y.id === x.id)) cc.msgs.push(x); cc.msgs.sort((x, y) => x.ts - y.ts); }
+    cc.msgs.push(m); cc.updated = m.ts; if (cc.msgs.length > 300) cc.msgs = cc.msgs.slice(-300); save();
     if (node) node.outerHTML = msgHTML(m); else log.insertAdjacentHTML('beforeend', msgHTML(m));
     log.scrollTop = log.scrollHeight; busy = false;
-    paintList(); sync();
+    paintList(); syncWaiting = false; sync();
   }
 
   /* ---------- настройки ---------- */
