@@ -16,7 +16,7 @@
   const CRISIS = /(суицид|покончить с собой|покончу|не хочу жить|не хочется жить|убить себя|убью себя|хочу умереть|умереть хочу|лучше бы меня не было|самоповрежд|порезать себя|режу себя|причинить себе вред|нет смысла жить|жить не хочу|өзімді өлтір|өлгім келеді|өмір сүргім келмейді|өзіме қол жұмса|өзіме зиян|өмірдің мәні жоқ|suicid|kill myself|want to die|end my life|don'?t want to live|self[- ]?harm|hurt myself|cut myself|no reason to live)/i;
 
   /* ---------- состояние (на устройстве) ---------- */
-  const DEF = () => ({ v: 1, lang: '', theme: 'system', country: '', client: null, consent: null, declined: false, birthYear: '', name: '', chats: [], current: '', gone: [], senAt: 0 });
+  const DEF = () => ({ v: 1, lang: '', theme: 'system', country: '', countrySrc: '', client: null, consent: null, declined: false, birthYear: '', name: '', chats: [], current: '', gone: [], senAt: 0 });
   let S = (() => { try { return Object.assign(DEF(), JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { return DEF(); } })();
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* место закончилось — разговоры всё равно в Диске */ } };
 
@@ -42,6 +42,38 @@
     return C.helplines[r] ? r : 'KZ';
   };
   const country = () => (C.helplines[S.country] ? S.country : guessCountry());
+  // откуда страна: geo — по местоположению, manual — выбрана, sen — из профиля Sen, иначе — догадка по часовому поясу
+  const coSrc = () => (C.helplines[S.country] ? S.countrySrc || 'manual' : 'guess');
+  const coName = (k) => { const v = C.helplines[k]; return v ? `${v.flag} ${v.name[L()] || v.name.ru}` : ''; };
+  /* страна по местоположению: координаты → код страны (BigDataCloud, без ключа); нет связи — ближайший крупный город */
+  let geoBusy = false;
+  function detectCountry() {
+    return new Promise((resolve) => {
+      if (!navigator.geolocation) { toast(t('geo.na')); return resolve(null); }
+      geoBusy = true; repaintHelp();
+      navigator.geolocation.getCurrentPosition(async (pos) => {
+        const { latitude: lat, longitude: lon } = pos.coords;
+        let cc = null;
+        try {
+          const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 6000);
+          const r = await fetch(`https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=en`, { signal: ctl.signal });
+          clearTimeout(to); if (r.ok) cc = ((await r.json()).countryCode || '').toUpperCase() || null;
+        } catch (e) { /* сервис недоступен — ниже ближайший город */ }
+        if (!cc && window.LM_GEO) cc = window.LM_GEO.nearest(lat, lon);
+        geoBusy = false;
+        if (cc && C.helplines[cc]) { S.country = cc; S.countrySrc = 'geo'; save(); toast(t('geo.ok', coName(cc))); }
+        else toast(t('geo.none'));
+        repaintHelp(); rerenderSheet(); resolve(cc);
+      }, () => { geoBusy = false; repaintHelp(); toast(t('geo.denied')); resolve(null); },
+      { enableHighAccuracy: false, timeout: 15000, maximumAge: 6 * 3600e3 });
+    });
+  }
+  // фото профиля Google или первая буква имени
+  const avatar = (size = 36) => {
+    const n = firstName() || (S.client && S.client.email) || '?', pic = S.client && S.client.picture;
+    const letter = `<span class="ava-l">${E(n.trim()[0] ? n.trim()[0].toUpperCase() : '?')}</span>`;
+    return `<span class="ava" style="width:${size}px;height:${size}px">${letter}${pic ? `<img src="${E(pic)}" alt="" referrerpolicy="no-referrer" loading="lazy" onerror="this.remove()">` : ''}</span>`;
+  };
   const lines = () => C.helplines[country()].items.slice(0, 3).map((x) => ({ phone: x.phone, title: x.title[L()] || x.title.ru }));
   const fmtDay = (ts) => {
     const d = new Date(ts), now = new Date(), y = new Date(now); y.setDate(now.getDate() - 1);
@@ -100,7 +132,7 @@
       if (!r.ok || !j.id) throw new Error(j.error || 'auth');
       const prevId = S.client && S.client.id;
       if (prevId && prevId !== j.id) Object.assign(S, { chats: [], current: '', gone: [], consent: null, birthYear: '', name: '', senAt: 0 }); // другой аккаунт
-      S.client = { id: j.id, token: j.token, email: j.email || '', drive: j.drive || null };
+      S.client = { id: j.id, token: j.token, email: j.email || '', picture: j.picture || '', drive: j.drive || null };
       if (!S.name && j.name) S.name = j.name;
       save();
     } catch (e) {
@@ -164,7 +196,7 @@
     const p = st.profile || {}, set = st.settings || {};
     if (p.name) S.name = p.name;
     if (!S.birthYear && p.birthYear) S.birthYear = String(p.birthYear);
-    if (!S.country && set.country && C.helplines[set.country]) S.country = set.country;
+    if (!S.country && set.country && C.helplines[set.country]) { S.country = set.country; S.countrySrc = 'sen'; }
     if (!S.lang && DICT[set.lang]) S.lang = set.lang;
   }
 
@@ -282,7 +314,10 @@
     return '';
   }
   const helpList = () => `<ul class="help-list mt12">${lines().map((x) => `<li><span>${E(x.title)}</span><a href="tel:${E(String(x.phone).replace(/[^\d+]/g, ''))}" translate="no">${E(x.phone)}</a></li>`).join('')}${lines().some((x) => String(x.phone).trim() === '112') ? '' : `<li><span>${E(t('help.112'))}</span><a href="tel:112" translate="no">112</a></li>`}</ul>`;
-  const helpCard = () => `<div class="help-card" role="note"><b>${I('phone', 'sm')} ${E(t('help.title'))}</b><p class="small mt8">${E(t('help.text'))}</p>${helpList()}</div>`;
+  const geoAsk = () => (coSrc() === 'guess' ? `<div class="geo-ask"><p class="xs">${E(t('geo.ask'))}</p><button class="btn ghost sm" data-act="geo" ${geoBusy ? 'disabled' : ''}>${I('map-pin', 'sm')}${E(t(geoBusy ? 'geo.busy' : 'geo.btn'))}</button></div>` : '');
+  const helpInner = () => `<b>${I('phone', 'sm')} ${E(t('help.title'))}</b><p class="small mt8">${E(t('help.text'))}</p>${helpList()}<p class="help-co xs">${E(coName(country()))}</p>${geoAsk()}`;
+  const helpCard = () => `<div class="help-card" role="note">${helpInner()}</div>`;
+  const repaintHelp = () => document.querySelectorAll('.help-card').forEach((el) => { el.innerHTML = helpInner(); });
 
   /* чат: боковая панель разговоров (на телефоне — выезжает), лента, поле ввода */
   function chatScreen() {
@@ -292,18 +327,18 @@
         <button class="btn brand new-btn" data-act="new">${I('square-pen', 'sm')}${E(t('newchat'))}</button>
         <h2 class="side-h">${E(t('chats'))}</h2>
         <nav class="list" id="list"></nav>
-        <div class="side-foot"><button class="side-row" data-act="settings">${I('settings', 'sm')}<span>${E(t('settings'))}</span></button>
-        <a class="side-row" href="${C.senUrl}" target="_blank" rel="noopener">${I('external-link', 'sm')}<span>${E(t('openSen'))}</span></a></div>
+        <div class="side-foot"><button class="side-row me-row" data-act="settings" aria-label="${E(t('settings'))}">${avatar(36)}<span class="me-t"><b>${E(S.name || firstName() || t('account'))}</b><span class="xs muted" translate="no">${E((S.client && S.client.email) || '')}</span></span>${I('settings', 'sm')}</button></div>
       </aside>
       <div class="scrim-side" data-act="side"></div>
       <main class="chat">
         <header class="chat-head"><button class="icon-btn only-m" data-act="side" aria-label="${E(t('menu'))}">${I('menu')}</button>
-          <span class="chat-title">${ART.mark(34)}<span><b translate="no">Lupil mind</b><span class="xs muted">${E(t('chat.sub'))}</span></span></span>
+          <span class="chat-title">${ART.mark(34)}<b translate="no">Lupil mind</b></span>
           <button class="icon-btn" data-act="new" aria-label="${E(t('newchat'))}">${I('square-pen')}</button></header>
         <p class="sync-err" id="syncErr" hidden>${I('cloud-off', 'sm')}${E(t('sync.err'))}</p>
         <div class="log" id="log" aria-live="polite"></div>
         <div class="composer"><div class="sugs" id="sugs"></div>
-          <form class="input" id="cf"><textarea id="ci" rows="1" placeholder="${E(t('chat.placeholder'))}" maxlength="2000" aria-label="${E(t('chat.placeholder'))}"></textarea><button class="send" aria-label="${E(t('send'))}">${I('send-horizontal', 'sm')}</button></form></div>
+          <form class="input" id="cf"><textarea id="ci" rows="1" placeholder="${E(t('chat.placeholder'))}" maxlength="2000" aria-label="${E(t('chat.placeholder'))}"></textarea><button class="send" aria-label="${E(t('send'))}">${I('send-horizontal', 'sm')}</button></form>
+          <p class="ai-foot">${E(t('ai.foot'))}</p></div>
       </main></div>`;
   }
   function paintList() {
@@ -313,7 +348,7 @@
       : `<p class="small muted empty-list">${E(t('nochats'))}</p>`;
   }
   const msgHTML = (m) => (m.role === 'me' ? `<div class="msg me">${E(m.text)}</div>${m.crisis ? helpCard() : ''}`
-    : `<div class="msg bot" data-ai-generated="true"><div class="tx">${E(m.text)}</div><span class="ai-note">${E(t('ai.note'))} · ${E(fmtTime(m.ts))}</span></div>`);
+    : `<div class="msg bot" data-ai-generated="true"><div class="tx">${E(m.text)}</div></div>`);
   function paintLog() {
     const log = $('#log'), sugs = $('#sugs'); if (!log) return;
     const c = cur(), msgs = c ? c.msgs : [];
@@ -408,26 +443,36 @@
     const seg = (act, val, opts) => `<div class="seg" role="group">${opts.map(([v, label]) => `<button data-act="${act}" data-v="${v}" class="${val === v ? 'on' : ''}" aria-pressed="${val === v}">${E(label)}</button>`).join('')}</div>`;
     const cs = S.consent;
     return `<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="stT"><div class="sheet-head"><h2 class="h2" id="stT">${E(t('settings'))}</h2><button class="icon-btn" data-act="closeSheet" aria-label="${E(t('close'))}">${I('x')}</button></div>
-      <section class="set"><h3 class="set-h">${E(t('account'))}</h3><p class="who">${I('user', 'sm')}<span translate="no">${E((S.client && S.client.email) || '')}</span></p><button class="btn ghost sm mt8" data-act="signout">${I('log-out', 'sm')}${E(t('signout'))}</button></section>
+      <section class="set"><h3 class="set-h">${E(t('account'))}</h3><div class="acct">${avatar(48)}<span class="me-t"><b>${E(S.name || firstName())}</b><span class="small muted" translate="no">${E((S.client && S.client.email) || '')}</span></span></div><button class="btn ghost sm mt12" data-act="signout">${I('log-out', 'sm')}${E(t('signout'))}</button></section>
       <section class="set"><h3 class="set-h">${E(t('lang'))}</h3>${seg('setLang', L(), [['ru', 'Русский'], ['kk', 'Қазақша'], ['en', 'English']])}</section>
       <section class="set"><h3 class="set-h">${E(t('theme'))}</h3>${seg('setTheme', S.theme, [['system', t('theme.system')], ['light', t('theme.light')], ['dark', t('theme.dark')]])}</section>
-      <section class="set"><h3 class="set-h">${E(t('country'))}</h3><select id="country" class="select">${Object.entries(C.helplines).map(([k, v]) => `<option value="${k}" ${country() === k ? 'selected' : ''}>${v.flag} ${E(v.name[L()] || v.name.ru)}</option>`).join('')}</select></section>
+      <section class="set"><h3 class="set-h">${E(t('country'))}</h3>
+        <div class="co-cur"><b>${E(coName(country()))}</b><span class="xs muted">${E(t('co.src.' + coSrc()))}</span></div>
+        <button class="btn ghost sm mt8" data-act="geo" ${geoBusy ? 'disabled' : ''}>${I('map-pin', 'sm')}${E(t(geoBusy ? 'geo.busy' : 'geo.btn'))}</button>
+        <label class="search mt12">${I('search', 'sm')}<input id="coq" type="search" placeholder="${E(t('co.search'))}" autocomplete="off" aria-label="${E(t('co.search'))}"></label>
+        <div class="co-list" id="coList" role="listbox" aria-label="${E(t('country'))}">${Object.entries(C.helplines).sort((a, b) => (a[0] === country() ? -1 : b[0] === country() ? 1 : (a[1].name[L()] || a[1].name.ru).localeCompare(b[1].name[L()] || b[1].name.ru, L()))).map(([k, v]) => `<button class="co${country() === k ? ' on' : ''}" role="option" aria-selected="${country() === k}" data-act="pickCo" data-k="${k}" data-s="${E([k, v.name.ru, v.name.kk, v.name.en, v.alias || ''].join(' ').toLowerCase())}"><span class="flag">${v.flag}</span><span class="grow">${E(v.name[L()] || v.name.ru)}</span>${country() === k ? I('check', 'sm') : ''}</button>`).join('')}</div>
+        <p class="small muted co-none" id="coNone" hidden>${E(t('co.empty'))}</p></section>
       <section class="set"><h3 class="set-h">${E(t('consent'))}</h3><div class="row-between"><span class="small muted">${cs ? E(t('consent.given', new Date(cs.at).toLocaleDateString(L() === 'en' ? 'en-GB' : 'ru-RU'))) : E(t('consent.none'))}</span>${cs ? `<button class="link" data-act="revoke">${E(t('revoke'))}</button>` : ''}</div></section>
       <section class="set"><button class="btn ghost danger-t sm" data-act="delall">${I('trash-2', 'sm')}${E(t('delall'))}</button></section>
       <section class="set"><h3 class="set-h">${E(t('docs'))}</h3><div class="doc-links"><a href="${docLink('terms')}" target="_blank" rel="noopener">${E(t('terms'))}</a><a href="${docLink('privacy')}" target="_blank" rel="noopener">${E(t('privacy'))}</a><a href="${docLink('deletion')}" target="_blank" rel="noopener">${E(t('deletion'))}</a></div></section>
-      <a class="sen-card" href="${C.senUrl}" target="_blank" rel="noopener"><span><b>${E(t('openSen'))}</b><span class="small muted">${E(t('openSen.text'))}</span></span>${I('external-link', 'sm')}</a>
-      <p class="xs faint center-t mt16"><span class="by"><span>${E(t('by'))}</span>${ART.brand(13)}</span><br>${E(t('version', C.version))}</p></div>`;
+      <section class="set"><h3 class="set-h">${E(t('products'))}</h3><a class="prod" href="${C.senUrl}" target="_blank" rel="noopener"><img class="prod-ic" src="${C.senUrl}/assets/icons/icon-192.png" alt="" width="40" height="40"><b translate="no">Sen</b>${I('external-link', 'sm')}</a></section>
+      <p class="xs faint center-t mt16">${E(t('version', C.version))}</p></div>`;
   }
   function openSheet() {
     closeSheet();
     const o = document.createElement('div'); o.className = 'scrim sheet-scrim'; o.id = 'sheet'; o.innerHTML = settingsHTML();
     o.addEventListener('click', (e) => { if (e.target === o) closeSheet(); });
-    o.addEventListener('change', (e) => { if (e.target.id === 'country') { S.country = e.target.value; save(); } });
+    const q = $('#coq', o);
+    if (q) q.addEventListener('input', () => {
+      const v = q.value.trim().toLowerCase(); let n = 0;
+      o.querySelectorAll('#coList .co').forEach((c) => { const ok = !v || c.dataset.s.includes(v); c.hidden = !ok; if (ok) n++; });
+      $('#coNone', o).hidden = n > 0;
+    });
     document.body.appendChild(o);
     const b = $('[data-act="closeSheet"]', o); if (b) b.focus();
   }
   function closeSheet() { const o = $('#sheet'); if (o) o.remove(); }
-  const rerenderSheet = () => { if ($('#sheet')) openSheet(); };
+  const rerenderSheet = () => { const sh = $('#sheet .sheet'); if (!sh) return; const top = sh.scrollTop; openSheet(); const n = $('#sheet .sheet'); if (n) n.scrollTop = top; };
 
   async function signOut() {
     if (!(await confirmBox({ title: t('signout.q'), text: t('signout.text'), ok: t('signout') }))) return;
@@ -460,6 +505,8 @@
     retry: (b) => { b.closest('.chat-err').remove(); send(true); },
     settings: () => { document.body.classList.remove('side-open'); openSheet(); },
     closeSheet: () => closeSheet(),
+    geo: () => { if (!geoBusy) detectCountry(); },
+    pickCo: (b) => { S.country = b.dataset.k; S.countrySrc = 'manual'; save(); repaintHelp(); rerenderSheet(); toast(t('geo.ok', coName(b.dataset.k))); },
     setLang: (b) => { S.lang = b.dataset.v; save(); route(); openSheet(); },
     setTheme: (b) => { S.theme = b.dataset.v; save(); applyTheme(); rerenderSheet(); },
     revoke: async () => {
