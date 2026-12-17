@@ -1,0 +1,16 @@
+{
+  "name": "Lupil mind — ИИ-собеседник (Sen Jurek)",
+  "short_name": "Lupil mind",
+  "description": "ИИ-собеседник бренда Sen Jurek: выслушает, поможет разобраться в чувствах и подскажет простую практику.",
+  "lang": "ru",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#F6F3EE",
+  "theme_color": "#F6F3EE",
+  "icons": [
+    { "src": "assets/icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "assets/icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "assets/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
